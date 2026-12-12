@@ -1,27 +1,64 @@
-version: '3.3'
-
 services:
   postgresql-db:
-    image: postgres:14.1
+    image: postgres:${POSTGRES_VERSION:-18}
     container_name: psql
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 1g
     environment:
-      POSTGRES_USER: admin
-      POSTGRES_PASSWORD: admin
-      POSTGRES_DB: postgres
+      POSTGRES_USER: ${POSTGRES_USER:-admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-admin}
+      POSTGRES_DB: ${POSTGRES_DB:-postgres}
     ports:
-      - '5432:5432'
+      - '${POSTGRES_PORT:-5432}:5432'
     networks:
-      - turreta_network
+      - pgsql_network
     volumes:
-      - db-data:/var/lib/postgresql/data
-      - ./sql_scripts:/docker-entrypoint-initdb.d # for creating a sql file to create schema or tables
+      # NOTE: Postgres 18+ requires the mount at /var/lib/postgresql (parent);
+      # older majors then use the .../data subdir automatically.
+      - pgsql-data:/var/lib/postgresql
+      # Put *.sql / *.sh files in ./sql_scripts to seed the DB on first start.
+      - ./sql_scripts:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U $${POSTGRES_USER:-admin} -d $${POSTGRES_DB:-postgres}']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # Web UI (opt-in): docker compose -f pgsql.yml --profile gui up -d
+  #   or: GUI=1 make up-pgsql  →  http://localhost:5050
+  pgadmin:
+    image: dpage/pgadmin4:${PGADMIN_VERSION:-9}
+    profiles: ['gui']
+    restart: unless-stopped
+    ports:
+      - '${PGADMIN_PORT:-5050}:80'
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL:-admin@local.dev}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD:-changeme}
+    volumes:
+      - pgadmin-data:/var/lib/pgadmin
+    networks:
+      - pgsql_network
+    depends_on:
+      postgresql-db:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD-SHELL', 'python -c "import urllib.request, sys; sys.exit(0 if urllib.request.urlopen(''http://127.0.0.1:80/login'').status == 200 else 1)"']
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
 
 networks:
-  turreta_network:
+  pgsql_network:
     driver: bridge
 
 volumes:
-  db-data:
+  pgsql-data:
     driver: local
-# sudo docker exec -it 3e86bb8cabd4 bash
-# psql -U admin -d postgres
+  pgadmin-data:
+    driver: local
